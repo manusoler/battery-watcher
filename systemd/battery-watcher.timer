@@ -1,0 +1,11 @@
+[Unit]
+Description=Check battery charge thresholds once per minute
+
+[Timer]
+OnStartupSec=30s
+OnUnitActiveSec=1min
+AccuracySec=15s
+Unit=battery-watcher.service
+
+[Install]
+WantedBy=timers.target

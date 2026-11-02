@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Notify the desktop when a laptop battery reaches 80% or 20%."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+POWER_SUPPLY = Path("/sys/class/power_supply")
+HIGH_LIMIT = 80
+LOW_LIMIT = 20
+HYSTERESIS = 2
+
+
+def read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def find_battery() -> tuple[Path, int, str] | None:
+    try:
+        supplies = list(POWER_SUPPLY.iterdir())
+    except OSError:
+        return None
+
+    for supply in supplies:
+        if read_text(supply / "type") != "Battery":
+            continue
+        if read_text(supply / "present") == "0":
+            continue
+        capacity = read_text(supply / "capacity")
+        status = read_text(supply / "status")
+        try:
+            percent = int(capacity) if capacity is not None else None
+        except ValueError:
+            percent = None
+        if percent is not None and status is not None:
+            return supply, percent, status.lower()
+    return None
+
+
+def external_power_connected() -> bool | None:
+    """Read mains/USB power supplies; None means the kernel exposes none."""
+    try:
+        supplies = list(POWER_SUPPLY.iterdir())
+    except OSError:
+        return None
+
+    readings: list[bool] = []
+    for supply in supplies:
+        supply_type = (read_text(supply / "type") or "").lower()
+        if supply_type != "mains" and not supply_type.startswith("usb") and supply_type != "wireless":
+            continue
+        online = read_text(supply / "online")
+        if online in {"0", "1"}:
+            readings.append(online == "1")
+
+    if not readings:
+        return None
+    return any(readings)
+
+
+def state_path() -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME")
+    base = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    return base / "battery-watcher" / "state.json"
+
+
+def load_state(path: Path) -> dict[str, bool]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(value, dict):
+            return {
+                "high_notified": bool(value.get("high_notified", False)),
+                "low_notified": bool(value.get("low_notified", False)),
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"high_notified": False, "low_notified": False}
+
+
+def notify(title: str, message: str, urgency: str) -> bool:
+    executable = shutil.which("notify-send")
+    if executable is None:
+        print("battery-watcher: notify-send is not installed", file=sys.stderr)
+        return False
+
+    result = subprocess.run(
+        [executable, f"--urgency={urgency}", "--app-name=Battery Watcher", title, message],
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def save_state(path: Path, state: dict[str, bool]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def main() -> int:
+    battery = find_battery()
+    if battery is None:
+        print("battery-watcher: no readable battery found", file=sys.stderr)
+        return 0
+
+    _, percent, status = battery
+    connected = external_power_connected()
+    if connected is None:
+        connected = status in {"charging", "full", "not charging"}
+
+    path = state_path()
+    state = load_state(path)
+
+    if not connected or percent <= HIGH_LIMIT - HYSTERESIS:
+        state["high_notified"] = False
+    if connected or percent >= LOW_LIMIT + HYSTERESIS:
+        state["low_notified"] = False
+
+    charging_status = status in {"charging", "full", "not charging"}
+    if connected and charging_status and percent >= HIGH_LIMIT and not state["high_notified"]:
+        sent = notify(
+            "Batería al 80%",
+            f"Está al {percent}% y conectada a la corriente. Puedes desenchufar el cargador.",
+            "critical",
+        )
+        if sent:
+            state["high_notified"] = True
+
+    if not connected and status == "discharging" and percent <= LOW_LIMIT and not state["low_notified"]:
+        sent = notify(
+            "Batería al 20%",
+            f"Queda un {percent}%. Conecta el cargador cuando puedas.",
+            "critical",
+        )
+        if sent:
+            state["low_notified"] = True
+
+    try:
+        save_state(path, state)
+    except OSError as error:
+        print(f"battery-watcher: could not save state: {error}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

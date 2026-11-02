@@ -1,0 +1,6 @@
+[Unit]
+Description=Check battery charge thresholds and notify the desktop
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/battery-watcher
