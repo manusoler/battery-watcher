@@ -120,3 +120,7 @@ systemd/
 ├── battery-watcher.service      Unidad oneshot que ejecuta el script
 └── battery-watcher.timer        Temporizador: una comprobación por minuto
 ```
+
+## Licencia
+
+battery-watcher se distribuye bajo la licencia **MIT**: consulta [LICENSE](LICENSE).
